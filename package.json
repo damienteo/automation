@@ -6,17 +6,20 @@
   "main": "index.js",
   "scripts": {
     "start": "node --experimental-strip-types automation.ts",
-    "test": "node --experimental-strip-types --test automation.test.ts"
+    "check:sabah-parks": "node --experimental-strip-types sabah-parks-fb.ts",
+    "test": "node --experimental-strip-types --test automation.test.ts sabah-parks-fb.test.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "nodemailer": "^10.6.2",
     "playwright": "^1.64.1",
     "ts-node": "^10.9.2",
     "typescript": "^7.0.2"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5"
+    "@types/node": "^26.6.5",
+    "@types/nodemailer": "^8.0.2"
   }
 }
