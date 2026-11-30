@@ -3,7 +3,9 @@ import { loadEnvFile } from "node:process";
 import nodemailer from "nodemailer";
 import { chromium } from "playwright";
 
-loadEnvFile();
+if (existsSync(".env")) {
+  loadEnvFile();
+}
 
 const DEFAULT_FB_URL = "https://www.facebook.com/SbhParks";
 
