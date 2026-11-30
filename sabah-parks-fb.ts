@@ -258,31 +258,7 @@ const runCheck = async (): Promise<void> => {
       );
     }
 
-    let matches = findBookingAnnouncements(posts, targetYear);
-
-    const testPostIndexEnv = process.env.TEST_POST_INDEX;
-    if (matches.length === 0 && testPostIndexEnv) {
-      const nonEmptyIndices = posts
-        .map((text, idx) => (text.length > 0 ? idx : -1))
-        .filter((idx) => idx !== -1);
-      const targetIdx =
-        testPostIndexEnv === "last"
-          ? nonEmptyIndices[nonEmptyIndices.length - 1]
-          : nonEmptyIndices[Number(testPostIndexEnv)];
-
-      if (targetIdx !== undefined && posts[targetIdx]) {
-        console.log(
-          `TEST_POST_INDEX=${testPostIndexEnv} active: selecting post #${targetIdx}.`,
-        );
-        matches = [
-          {
-            index: targetIdx,
-            postText: posts[targetIdx],
-            matchedKeywords: ["TEST_MODE"],
-          },
-        ];
-      }
-    }
+    const matches = findBookingAnnouncements(posts, targetYear);
 
     if (matches.length > 0) {
       console.log(

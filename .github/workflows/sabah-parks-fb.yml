@@ -1,19 +1,7 @@
 name: Sabah Parks Facebook Booking Check
 
 on:
-  workflow_dispatch:
-    inputs:
-      target_year:
-        description: "Target booking year to check (defaults to next year if empty)"
-        required: false
-        default: ""
-      scroll_steps:
-        description: "Number of scroll steps to load posts (increase for older posts)"
-        required: false
-        default: "3"
-  # Runs daily at 9:00 AM Malaysia Time / 10:00 AM Tokyo Time (01:00 UTC)
-  schedule:
-    - cron: "0 1 * * *"
+  workflow_dispatch: # Triggered externally (e.g. via cron-job.org) or manually
 
 jobs:
   check-sabah-parks-fb:
@@ -44,8 +32,6 @@ jobs:
           command: node --experimental-strip-types sabah-parks-fb.ts
         env:
           FB_COOKIES_JSON: ${{ secrets.FB_COOKIES_JSON }}
-          TARGET_YEAR: ${{ inputs.target_year }}
-          SCROLL_STEPS: ${{ inputs.scroll_steps || '3' }}
 
       - name: Upload Facebook screenshots
         if: always()
