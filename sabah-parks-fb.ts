@@ -1,5 +1,6 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
+import nodemailer from "nodemailer";
 import { chromium } from "playwright";
 
 loadEnvFile();
@@ -103,6 +104,54 @@ const writeGithubOutput = (key: string, value: string): void => {
     `${key}<<${delimiter}\n${value}\n${delimiter}\n`,
     "utf8",
   );
+};
+
+const sendLocalEmail = async (
+  fbUrl: string,
+  summary: string,
+  screenshotPath: string,
+): Promise<void> => {
+  const userEmail = process.env.USER_EMAIL;
+  const appPassword = process.env.EMAIL_APP_PW;
+
+  if (!userEmail || !appPassword) {
+    console.log(
+      "Skipping local email: USER_EMAIL or EMAIL_APP_PW is not set.",
+    );
+    return;
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: {
+      user: userEmail,
+      pass: appPassword,
+    },
+  });
+
+  const attachments = existsSync(screenshotPath)
+    ? [{ filename: screenshotPath, path: screenshotPath }]
+    : [];
+
+  await transporter.sendMail({
+    from: `"Sabah Parks Monitor" <${userEmail}>`,
+    to: userEmail,
+    subject: "🏔️ Sabah Parks Panalaban Hostel Booking Announcement Detected!",
+    text: [
+      "A booking announcement for Panalaban Hostel / Mount Kinabalu was detected on Sabah Parks' Facebook page!",
+      "",
+      `Page: ${fbUrl}`,
+      "Reservation site: https://reservation.sabahparks.org.my/",
+      "",
+      "Matched Post(s):",
+      summary,
+    ].join("\n"),
+    attachments,
+  });
+
+  console.log(`Email alert sent to ${userEmail}.`);
 };
 
 const runCheck = async (): Promise<void> => {
@@ -259,6 +308,10 @@ const runCheck = async (): Promise<void> => {
       console.log(summary);
       writeGithubOutput("ANNOUNCEMENT_FOUND", "true");
       writeGithubOutput("MATCH_SUMMARY", summary);
+
+      if (!process.env.GITHUB_ACTIONS) {
+        await sendLocalEmail(fbUrl, summary, "sabah-parks-match.png");
+      }
     } else {
       console.log(
         `No ${targetYear} Panalaban Hostel booking announcement found yet.`,
