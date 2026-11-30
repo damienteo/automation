@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 
 loadEnvFile();
 
-const DEFAULT_FB_URL = "https://www.facebook.com/sabahparks";
+const DEFAULT_FB_URL = "https://www.facebook.com/SbhParks";
 
 const BOOKING_KEYWORDS = [
   "booking",
@@ -31,6 +31,7 @@ const LOCATION_KEYWORDS = [
 ];
 
 export interface AnnouncementMatch {
+  index: number;
   postText: string;
   matchedKeywords: string[];
 }
@@ -41,6 +42,7 @@ export interface AnnouncementMatch {
 export const matchBookingAnnouncement = (
   postText: string,
   targetYear: number,
+  index = 0,
 ): AnnouncementMatch | null => {
   const normalized = postText.toLowerCase();
   const yearStr = String(targetYear);
@@ -66,6 +68,7 @@ export const matchBookingAnnouncement = (
   );
 
   return {
+    index,
     postText: postText.trim(),
     matchedKeywords: [yearStr, ...matchedLocation, ...matchedBooking],
   };
@@ -79,8 +82,10 @@ export const findBookingAnnouncements = (
   targetYear: number,
 ): AnnouncementMatch[] => {
   const matches: AnnouncementMatch[] = [];
-  for (const post of posts) {
-    const match = matchBookingAnnouncement(post, targetYear);
+  for (let i = 0; i < posts.length; i++) {
+    const post = posts[i];
+    if (!post) continue;
+    const match = matchBookingAnnouncement(post, targetYear, i);
     if (match) {
       matches.push(match);
     }
@@ -105,6 +110,9 @@ const runCheck = async (): Promise<void> => {
   const targetYear = process.env.TARGET_YEAR
     ? Number(process.env.TARGET_YEAR)
     : new Date().getFullYear() + 1;
+  const scrollSteps = process.env.SCROLL_STEPS
+    ? Number(process.env.SCROLL_STEPS)
+    : 3;
 
   if (Number.isNaN(targetYear)) {
     throw new Error(`Invalid TARGET_YEAR: ${process.env.TARGET_YEAR}`);
@@ -120,6 +128,14 @@ const runCheck = async (): Promise<void> => {
     userAgent:
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   });
+
+  // Optional: Load authenticated Facebook cookies (exported JSON array) to bypass login walls
+  if (process.env.FB_COOKIES_JSON) {
+    const cookies = JSON.parse(process.env.FB_COOKIES_JSON);
+    await context.addCookies(cookies);
+    console.log("Loaded Facebook session cookies from FB_COOKIES_JSON.");
+  }
+
   const page = await context.newPage();
 
   try {
@@ -141,23 +157,27 @@ const runCheck = async (): Promise<void> => {
       await page.waitForTimeout(1000);
     }
 
-    // Scroll down slightly to load recent posts
-    await page.mouse.wheel(0, 1200);
-    await page.waitForTimeout(2000);
+    // Scroll down to load posts
+    for (let i = 0; i < scrollSteps; i++) {
+      await page.mouse.wheel(0, 1400);
+      await page.waitForTimeout(2000);
+    }
 
     await page.screenshot({ path: "sabah-parks-fb.png", fullPage: false });
 
-    const articleTexts = await page
-      .locator('div[role="article"]')
-      .allInnerTexts();
+    const articles = page.locator('div[role="article"]');
+    const articleCount = await articles.count();
+    const posts: string[] = [];
 
-    const posts = articleTexts
-      .map((text) => text.trim())
-      .filter((text) => text.length > 0);
+    for (let i = 0; i < articleCount; i++) {
+      const text = (await articles.nth(i).innerText()).trim();
+      posts.push(text);
+    }
 
-    console.log(`Extracted ${posts.length} post(s) from the page.`);
+    const nonEmptyPosts = posts.filter((text) => text.length > 0);
+    console.log(`Extracted ${nonEmptyPosts.length} post(s) from the page.`);
 
-    if (posts.length === 0) {
+    if (nonEmptyPosts.length === 0) {
       const bodyText = (await page.locator("body").innerText()).trim();
       const lowerBody = bodyText.toLowerCase();
       if (
@@ -165,7 +185,7 @@ const runCheck = async (): Promise<void> => {
         lowerBody.includes("you must log in to continue")
       ) {
         throw new Error(
-          "Facebook blocked public feed access with a login wall.",
+          "Facebook blocked public feed access with a login wall. Set FB_COOKIES_JSON to use an authenticated session.",
         );
       }
       throw new Error(
@@ -179,6 +199,16 @@ const runCheck = async (): Promise<void> => {
       console.log(
         `FOUND ${matches.length} matching announcement(s) for ${targetYear}!`,
       );
+
+      // Capture a dedicated screenshot of the first matched announcement post
+      const firstMatch = matches[0];
+      if (firstMatch) {
+        const matchedArticle = articles.nth(firstMatch.index);
+        await matchedArticle.scrollIntoViewIfNeeded();
+        await matchedArticle.screenshot({ path: "sabah-parks-match.png" });
+        console.log("Saved screenshot of matched post to sabah-parks-match.png.");
+      }
+
       const summary = matches
         .map(
           (m, idx) =>

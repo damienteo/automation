@@ -2,6 +2,15 @@ name: Sabah Parks Facebook Booking Check
 
 on:
   workflow_dispatch:
+    inputs:
+      target_year:
+        description: "Target booking year to check (defaults to next year if empty)"
+        required: false
+        default: ""
+      scroll_steps:
+        description: "Number of scroll steps to load posts (increase for older posts)"
+        required: false
+        default: "3"
   # Runs daily at 9:00 AM Malaysia Time / 10:00 AM Tokyo Time (01:00 UTC)
   schedule:
     - cron: "0 1 * * *"
@@ -33,13 +42,19 @@ jobs:
           max_attempts: 2
           retry_wait_seconds: 15
           command: node --experimental-strip-types sabah-parks-fb.ts
+        env:
+          FB_COOKIES_JSON: ${{ secrets.FB_COOKIES_JSON }}
+          TARGET_YEAR: ${{ inputs.target_year }}
+          SCROLL_STEPS: ${{ inputs.scroll_steps || '3' }}
 
-      - name: Upload Facebook page screenshot
+      - name: Upload Facebook screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sabah-parks-fb-screenshot
-          path: sabah-parks-fb.png
+          name: sabah-parks-fb-screenshots
+          path: |
+            sabah-parks-fb.png
+            sabah-parks-match.png
           if-no-files-found: ignore
 
       - name: Send Email Alert if Announcement Found
@@ -54,10 +69,11 @@ jobs:
           subject: "🏔️ Sabah Parks Panalaban Hostel Booking Announcement Detected!"
           to: ${{ secrets.USER_EMAIL }}
           from: "Sabah Parks Monitor"
+          attachments: sabah-parks-match.png
           body: |
             A booking announcement for Panalaban Hostel / Mount Kinabalu was detected on Sabah Parks' Facebook page!
 
-            Page: https://www.facebook.com/sabahparks
+            Page: https://www.facebook.com/SbhParks
             Reservation site: https://reservation.sabahparks.org.my/
 
             Matched Post(s):
