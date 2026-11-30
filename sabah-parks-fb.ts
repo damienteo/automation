@@ -163,9 +163,25 @@ const runCheck = async (): Promise<void> => {
       await page.waitForTimeout(2000);
     }
 
+    // Dismiss any login modal that appeared during scrolling before taking screenshots
+    if (await closeButton.isVisible().catch(() => false)) {
+      await closeButton.click().catch(() => {});
+      await page.waitForTimeout(1000);
+    }
+
+    // Remove any remaining un-dismissable login modal overlay so screenshots show the post cleanly
+    await page.evaluate(() => {
+      for (const dialog of document.querySelectorAll('div[role="dialog"]')) {
+        dialog.remove();
+      }
+    });
+
     await page.screenshot({ path: "sabah-parks-fb.png", fullPage: false });
 
-    const articles = page.locator('div[role="article"]');
+    // Select only top-level posts (exclude nested comment role="article" elements)
+    const articles = page.locator(
+      'div[role="article"]:not(div[role="article"] div[role="article"])',
+    );
     const articleCount = await articles.count();
     const posts: string[] = [];
 
@@ -193,7 +209,31 @@ const runCheck = async (): Promise<void> => {
       );
     }
 
-    const matches = findBookingAnnouncements(posts, targetYear);
+    let matches = findBookingAnnouncements(posts, targetYear);
+
+    const testPostIndexEnv = process.env.TEST_POST_INDEX;
+    if (matches.length === 0 && testPostIndexEnv) {
+      const nonEmptyIndices = posts
+        .map((text, idx) => (text.length > 0 ? idx : -1))
+        .filter((idx) => idx !== -1);
+      const targetIdx =
+        testPostIndexEnv === "last"
+          ? nonEmptyIndices[nonEmptyIndices.length - 1]
+          : nonEmptyIndices[Number(testPostIndexEnv)];
+
+      if (targetIdx !== undefined && posts[targetIdx]) {
+        console.log(
+          `TEST_POST_INDEX=${testPostIndexEnv} active: selecting post #${targetIdx}.`,
+        );
+        matches = [
+          {
+            index: targetIdx,
+            postText: posts[targetIdx],
+            matchedKeywords: ["TEST_MODE"],
+          },
+        ];
+      }
+    }
 
     if (matches.length > 0) {
       console.log(
