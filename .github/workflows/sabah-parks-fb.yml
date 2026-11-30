@@ -1,0 +1,64 @@
+name: Sabah Parks Facebook Booking Check
+
+on:
+  workflow_dispatch:
+  # Runs daily at 9:00 AM Malaysia Time / 10:00 AM Tokyo Time (01:00 UTC)
+  schedule:
+    - cron: "0 1 * * *"
+
+jobs:
+  check-sabah-parks-fb:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Check Sabah Parks Facebook page
+        id: fb_check
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 5
+          max_attempts: 2
+          retry_wait_seconds: 15
+          command: node --experimental-strip-types sabah-parks-fb.ts
+
+      - name: Upload Facebook page screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sabah-parks-fb-screenshot
+          path: sabah-parks-fb.png
+          if-no-files-found: ignore
+
+      - name: Send Email Alert if Announcement Found
+        if: steps.fb_check.outputs.ANNOUNCEMENT_FOUND == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.USER_EMAIL }}
+          password: ${{ secrets.EMAIL_APP_PW }}
+          subject: "🏔️ Sabah Parks Panalaban Hostel Booking Announcement Detected!"
+          to: ${{ secrets.USER_EMAIL }}
+          from: "Sabah Parks Monitor"
+          body: |
+            A booking announcement for Panalaban Hostel / Mount Kinabalu was detected on Sabah Parks' Facebook page!
+
+            Page: https://www.facebook.com/sabahparks
+            Reservation site: https://reservation.sabahparks.org.my/
+
+            Matched Post(s):
+            ${{ steps.fb_check.outputs.MATCH_SUMMARY }}

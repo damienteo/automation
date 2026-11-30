@@ -1,0 +1,213 @@
+import { appendFileSync } from "node:fs";
+import { loadEnvFile } from "node:process";
+import { chromium } from "playwright";
+
+loadEnvFile();
+
+const DEFAULT_FB_URL = "https://www.facebook.com/sabahparks";
+
+const BOOKING_KEYWORDS = [
+  "booking",
+  "reservation",
+  "reservations",
+  "quota",
+  "slot",
+  "slots",
+  "open",
+  "opened",
+  "opening",
+  "tempahan",
+  "dibuka",
+  "permohonan",
+];
+
+const LOCATION_KEYWORDS = [
+  "panalaban",
+  "panabalan",
+  "kinabalu",
+  "hostel",
+  "climb",
+  "climbing",
+];
+
+export interface AnnouncementMatch {
+  postText: string;
+  matchedKeywords: string[];
+}
+
+/**
+ * Checks whether a Facebook post announces next-year booking dates for Panalaban Hostel / Mount Kinabalu.
+ */
+export const matchBookingAnnouncement = (
+  postText: string,
+  targetYear: number,
+): AnnouncementMatch | null => {
+  const normalized = postText.toLowerCase();
+  const yearStr = String(targetYear);
+
+  if (!normalized.includes(yearStr)) {
+    return null;
+  }
+
+  const hasLocation = LOCATION_KEYWORDS.some((kw) => normalized.includes(kw));
+  if (!hasLocation) {
+    return null;
+  }
+
+  const matchedBooking = BOOKING_KEYWORDS.filter((kw) =>
+    normalized.includes(kw),
+  );
+  if (matchedBooking.length === 0) {
+    return null;
+  }
+
+  const matchedLocation = LOCATION_KEYWORDS.filter((kw) =>
+    normalized.includes(kw),
+  );
+
+  return {
+    postText: postText.trim(),
+    matchedKeywords: [yearStr, ...matchedLocation, ...matchedBooking],
+  };
+};
+
+/**
+ * Filters a list of extracted posts and returns all matching booking announcements.
+ */
+export const findBookingAnnouncements = (
+  posts: string[],
+  targetYear: number,
+): AnnouncementMatch[] => {
+  const matches: AnnouncementMatch[] = [];
+  for (const post of posts) {
+    const match = matchBookingAnnouncement(post, targetYear);
+    if (match) {
+      matches.push(match);
+    }
+  }
+  return matches;
+};
+
+const writeGithubOutput = (key: string, value: string): void => {
+  const outputPath = process.env.GITHUB_OUTPUT;
+  if (!outputPath) return;
+
+  const delimiter = `EOF_${Date.now()}`;
+  appendFileSync(
+    outputPath,
+    `${key}<<${delimiter}\n${value}\n${delimiter}\n`,
+    "utf8",
+  );
+};
+
+const runCheck = async (): Promise<void> => {
+  const fbUrl = process.env.SABAH_PARKS_FB_URL || DEFAULT_FB_URL;
+  const targetYear = process.env.TARGET_YEAR
+    ? Number(process.env.TARGET_YEAR)
+    : new Date().getFullYear() + 1;
+
+  if (Number.isNaN(targetYear)) {
+    throw new Error(`Invalid TARGET_YEAR: ${process.env.TARGET_YEAR}`);
+  }
+
+  console.log(
+    `Checking ${fbUrl} for ${targetYear} Panalaban Hostel booking announcements...`,
+  );
+
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    locale: "en-US",
+    userAgent:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto(fbUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: 30000,
+    });
+
+    // Give client-side feed rendering a moment to populate
+    await page.waitForTimeout(4000);
+
+    // Dismiss Facebook's login/cookie popup if a close button is visible
+    const closeButton = page
+      .locator('div[role="dialog"] [aria-label="Close"]')
+      .or(page.locator('button[aria-label="Close"]'))
+      .first();
+    if (await closeButton.isVisible().catch(() => false)) {
+      await closeButton.click().catch(() => {});
+      await page.waitForTimeout(1000);
+    }
+
+    // Scroll down slightly to load recent posts
+    await page.mouse.wheel(0, 1200);
+    await page.waitForTimeout(2000);
+
+    await page.screenshot({ path: "sabah-parks-fb.png", fullPage: false });
+
+    const articleTexts = await page
+      .locator('div[role="article"]')
+      .allInnerTexts();
+
+    const posts = articleTexts
+      .map((text) => text.trim())
+      .filter((text) => text.length > 0);
+
+    console.log(`Extracted ${posts.length} post(s) from the page.`);
+
+    if (posts.length === 0) {
+      const bodyText = (await page.locator("body").innerText()).trim();
+      const lowerBody = bodyText.toLowerCase();
+      if (
+        lowerBody.includes("log in") ||
+        lowerBody.includes("you must log in to continue")
+      ) {
+        throw new Error(
+          "Facebook blocked public feed access with a login wall.",
+        );
+      }
+      throw new Error(
+        "No posts were extracted from the Facebook page. Check sabah-parks-fb.png.",
+      );
+    }
+
+    const matches = findBookingAnnouncements(posts, targetYear);
+
+    if (matches.length > 0) {
+      console.log(
+        `FOUND ${matches.length} matching announcement(s) for ${targetYear}!`,
+      );
+      const summary = matches
+        .map(
+          (m, idx) =>
+            `--- Match ${idx + 1} (keywords: ${m.matchedKeywords.join(", ")}) ---\n${m.postText}`,
+        )
+        .join("\n\n");
+
+      console.log(summary);
+      writeGithubOutput("ANNOUNCEMENT_FOUND", "true");
+      writeGithubOutput("MATCH_SUMMARY", summary);
+    } else {
+      console.log(
+        `No ${targetYear} Panalaban Hostel booking announcement found yet.`,
+      );
+      writeGithubOutput("ANNOUNCEMENT_FOUND", "false");
+    }
+  } finally {
+    await browser.close();
+  }
+};
+
+// Only execute when run directly as the entrypoint (not when imported by tests)
+const isDirectRun =
+  process.argv[1]?.endsWith("sabah-parks-fb.ts") ||
+  process.argv[1]?.endsWith("sabah-parks-fb.js");
+
+if (isDirectRun) {
+  runCheck().catch((error: unknown) => {
+    console.error("Error checking Sabah Parks Facebook page:", error);
+    process.exit(1);
+  });
+}

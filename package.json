@@ -6,7 +6,8 @@
   "main": "index.js",
   "scripts": {
     "start": "node --experimental-strip-types automation.ts",
-    "test": "node --experimental-strip-types --test automation.test.ts"
+    "check:sabah-parks": "node --experimental-strip-types sabah-parks-fb.ts",
+    "test": "node --experimental-strip-types --test automation.test.ts sabah-parks-fb.test.ts"
   },
   "keywords": [],
   "author": "",
