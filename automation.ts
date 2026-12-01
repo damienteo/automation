@@ -1,7 +1,50 @@
-import { chromium } from "playwright";
+import { existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
+import nodemailer from "nodemailer";
+import { chromium } from "playwright";
 
-loadEnvFile();
+if (existsSync(".env")) {
+  loadEnvFile();
+}
+
+const sendLocalFailureEmail = async (error: unknown): Promise<void> => {
+  const userEmail = process.env.USER_EMAIL;
+  const appPassword = process.env.EMAIL_APP_PW;
+
+  if (!userEmail || !appPassword) {
+    console.log(
+      "Skipping local failure email: USER_EMAIL or EMAIL_APP_PW is not set.",
+    );
+    return;
+  }
+
+  const errorMessage =
+    error instanceof Error ? error.stack || error.message : String(error);
+
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: {
+      user: userEmail,
+      pass: appPassword,
+    },
+  });
+
+  await transporter.sendMail({
+    from: `"Nihongo Cafe Automation" <${userEmail}>`,
+    to: userEmail,
+    subject: "❌ Zoom Nihongo Cafe Automation Failed",
+    text: [
+      "The Zoom Nihongo Cafe registration automation failed.",
+      "",
+      "Error details:",
+      errorMessage,
+    ].join("\n"),
+  });
+
+  console.log(`Failure notification email sent to ${userEmail}.`);
+};
 
 export const isUpcomingWednesdayLastOfMonth = (
   baseDate: Date = new Date(),
@@ -193,6 +236,11 @@ const runAutomation = async (): Promise<void> => {
     console.log("Automation executed successfully.");
   } catch (error) {
     console.error("Error during execution:", error);
+    if (!process.env.GITHUB_ACTIONS) {
+      await sendLocalFailureEmail(error).catch((mailErr) => {
+        console.error("Failed to send local failure email:", mailErr);
+      });
+    }
     process.exit(1);
   } finally {
     await browser.close();
