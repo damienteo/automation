@@ -128,11 +128,20 @@ const runAutomation = async (): Promise<void> => {
       throw new Error(`Registration is currently closed: ${noticeText}`);
     }
 
+    // Dismiss cookie consent banner if visible (it can overlap the top 参加申込 button)
+    const cookieAgreeButton = page
+      .getByRole("button", { name: /同意する|Agree/i })
+      .first();
+    if (await cookieAgreeButton.isVisible().catch(() => false)) {
+      await cookieAgreeButton.click().catch(() => {});
+      await page.waitForTimeout(500);
+    }
+
     // 受付開始後に表示される「参加申込」ボタンをクリックしてフォーム画面へ移動
     console.log("Navigating to the application form...");
     await detailRegisterButton.click();
 
-    // Ensure we have transitioned to the form with a robust retry loop for transient slow loads
+    // Ensure we have transitioned to the form with a robust retry loop for slow hydration/loads
     let formLoaded = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
@@ -150,8 +159,13 @@ const runAutomation = async (): Promise<void> => {
         break;
       } catch (err) {
         if (attempt === 3) throw err;
-        console.log("Form not visible yet, waiting briefly and retrying...");
-        await page.waitForTimeout(3000);
+        console.log(
+          "Form not visible yet, retrying click on 参加申込 if still present...",
+        );
+        if (await detailRegisterButton.isVisible().catch(() => false)) {
+          await detailRegisterButton.click().catch(() => {});
+        }
+        await page.waitForTimeout(2000);
       }
     }
 
@@ -248,6 +262,14 @@ const runAutomation = async (): Promise<void> => {
       .filter({ hasText: /送信|Submit/i });
     await finalSubmitButton.waitFor({ state: "visible" });
 
+    if (process.env.DRY_RUN === "true") {
+      await page.screenshot({ path: "dry-run-final.png", fullPage: true });
+      console.log(
+        "DRY_RUN=true: Stopped right before clicking final Submit button. Screenshot saved to dry-run-final.png.",
+      );
+      return;
+    }
+
     await page.waitForTimeout(500);
     await finalSubmitButton.click({ force: true });
     console.log("Final registration submitted successfully!");
@@ -257,7 +279,10 @@ const runAutomation = async (): Promise<void> => {
     console.log("Automation executed successfully.");
   } catch (error) {
     console.error("Error during execution:", error);
-    if (!process.env.GITHUB_ACTIONS) {
+    await page
+      .screenshot({ path: "failure-debug.png", fullPage: true })
+      .catch(() => {});
+    if (!process.env.GITHUB_ACTIONS && process.env.DRY_RUN !== "true") {
       await sendLocalFailureEmail(error).catch((mailErr) => {
         console.error("Failed to send local failure email:", mailErr);
       });
