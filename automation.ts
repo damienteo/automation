@@ -71,7 +71,10 @@ const runAutomation = async (): Promise<void> => {
   console.log("Proceeding with registration for the online Zoom event...");
 
   const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext();
+  const context = await browser.newContext({
+    timezoneId: "Asia/Tokyo",
+    locale: "ja-JP",
+  });
   const page = await context.newPage();
 
   try {
@@ -94,7 +97,8 @@ const runAutomation = async (): Promise<void> => {
 
     console.log("Clicked registration for the Zoom event.");
 
-    // Wait for the event detail page/modal to render
+    // Wait for SPA navigation to the event detail page (/events/...)
+    await page.waitForURL(/\/events\//, { timeout: 15000 });
     await page.waitForLoadState("domcontentloaded");
 
     // Extract event date (e.g., "11月04日(水)")
@@ -105,13 +109,28 @@ const runAutomation = async (): Promise<void> => {
 
     console.log(`Event Date: ${eventDateText?.trim()}`);
 
+    // Wait for either the registration button or the closed-registration notice to render
+    const detailRegisterButton = page
+      .locator("main")
+      .getByRole("link", { name: "参加申込" })
+      .or(page.locator("main").getByRole("button", { name: "参加申込" }))
+      .first();
+    const closedRegistrationNotice = page
+      .locator('[data-hook="closed-registration"]')
+      .first();
+
+    await detailRegisterButton
+      .or(closedRegistrationNotice)
+      .waitFor({ state: "visible", timeout: 15000 });
+
+    if (await closedRegistrationNotice.isVisible()) {
+      const noticeText = (await closedRegistrationNotice.innerText()).trim();
+      throw new Error(`Registration is currently closed: ${noticeText}`);
+    }
+
     // 受付開始後に表示される「参加申込」ボタンをクリックしてフォーム画面へ移動
     console.log("Navigating to the application form...");
-    await page
-      .getByRole("link", { name: "参加申込" })
-      .or(page.getByRole("button", { name: "参加申込" }))
-      .first()
-      .click();
+    await detailRegisterButton.click();
 
     // Ensure we have transitioned to the form with a robust retry loop for transient slow loads
     let formLoaded = false;
@@ -182,9 +201,11 @@ const runAutomation = async (): Promise<void> => {
     console.log("Checking 'No' for Ota-ku residency...");
 
     const noCheckbox = page
-      .locator('div[role="checkbox"]')
-      .filter({ hasText: "いいえ no" });
+      .locator('[role="checkbox"], [role="radio"], label')
+      .filter({ hasText: /いいえ/i })
+      .first();
 
+    await noCheckbox.waitFor({ state: "visible", timeout: 15000 });
     const isChecked = await noCheckbox.getAttribute("aria-checked");
     if (isChecked !== "true") {
       await noCheckbox.click();
@@ -247,4 +268,11 @@ const runAutomation = async (): Promise<void> => {
   }
 };
 
-runAutomation();
+// Only execute when run directly as the entrypoint (not when imported by tests)
+const isDirectRun =
+  process.argv[1]?.endsWith("automation.ts") ||
+  process.argv[1]?.endsWith("automation.js");
+
+if (isDirectRun) {
+  runAutomation();
+}
