@@ -71,7 +71,10 @@ const runAutomation = async (): Promise<void> => {
   console.log("Proceeding with registration for the online Zoom event...");
 
   const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext();
+  const context = await browser.newContext({
+    timezoneId: "Asia/Tokyo",
+    locale: "ja-JP",
+  });
   const page = await context.newPage();
 
   try {
