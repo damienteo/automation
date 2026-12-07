@@ -162,9 +162,17 @@ jobs:
               print(f"::warning::Failed to list Gemini models dynamically ({exc}); using aliases.", file=sys.stderr)
 
           candidates.sort(key=lambda x: x[0], reverse=True)
-          selected = [entry for _, entry in candidates[:4]]
-          if not selected:
-              selected = ["gemini-flash-latest:standard", "gemini-flash-lite-latest:standard"]
+          full_flash = [entry for key, entry in candidates if key[2] == 1]
+          lite_flash = [entry for key, entry in candidates if key[2] == 0]
+
+          # Try top 2 newest full Flash models, newest Flash-Lite, then broad high-quota fallbacks
+          selected = []
+          for entry in full_flash[:2] + lite_flash[:1] + [
+              "gemini-2.5-flash:standard",
+              "gemini-flash-lite-latest:standard",
+          ]:
+              if entry not in selected:
+                  selected.append(entry)
           for entry in selected:
               print(entry)
           PY_MODELS
@@ -207,6 +215,11 @@ jobs:
               API_ERROR=$(echo "$RESPONSE" | jq -r '.error.message // empty' 2>/dev/null || true)
               if [ -n "$API_ERROR" ]; then
                 echo "::warning::${MODEL} attempt ${attempt} error: ${API_ERROR}"
+                # Skip remaining retries on this model if it has no free-tier quota (limit: 0) or is not found
+                if echo "$API_ERROR" | grep -qiE "limit: 0|not found|not supported"; then
+                  echo "Skipping remaining retries for ${MODEL} and moving to next fallback."
+                  break
+                fi
               else
                 CANDIDATE=$(echo "$RESPONSE" | jq -r '.candidates[0].content.parts[0].text // empty' 2>/dev/null || true)
                 if [ -n "$CANDIDATE" ]; then
