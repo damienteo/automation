@@ -9,7 +9,7 @@ on:
 jobs:
   generate-digest:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -163,8 +163,8 @@ jobs:
               }')
             fi
 
-            for attempt in 1 2; do
-              echo "Calling Gemini model ${MODEL} (attempt ${attempt}/2)..."
+            for attempt in 1 2 3; do
+              echo "Calling Gemini model ${MODEL} (attempt ${attempt}/3)..."
               RESPONSE=$(curl -sS --connect-timeout 15 --max-time 90 \
                 -X POST "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent" \
                 -H "Content-Type: application/json" \
@@ -186,8 +186,10 @@ jobs:
 
               if [ "$attempt" -eq 1 ]; then
                 SLEEP_SEC=15
-              else
+              elif [ "$attempt" -eq 2 ]; then
                 SLEEP_SEC=30
+              else
+                SLEEP_SEC=10
               fi
               echo "Waiting ${SLEEP_SEC}s before next try..."
               sleep "$SLEEP_SEC"
