@@ -132,12 +132,45 @@ jobs:
           EOF
           )
 
-          # Primary model first, then stable fallbacks if primary is experiencing high demand (503/429)
-          MODELS=(
-            "gemini-3.8-flash:thinking"
-            "gemini-2.5-flash:standard"
-            "gemini-2.5-flash-lite:standard"
+          # Dynamically discover available stable Gemini Flash text models (newest first)
+          mapfile -t MODELS < <(python3 - << 'PY_MODELS'
+          import json, os, re, sys, urllib.request
+
+          pattern = re.compile(r"^gemini-(\d+)(?:\.(\d+))?-flash(-lite)?$")
+          candidates = []
+          try:
+              req = urllib.request.Request(
+                  "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+                  headers={"x-goog-api-key": os.environ["AI_API_KEY"]},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.load(resp)
+              for m in data.get("models", []):
+                  name = m.get("name", "").removeprefix("models/")
+                  methods = m.get("supportedGenerationMethods", [])
+                  if "generateContent" not in methods:
+                      continue
+                  match = pattern.match(name)
+                  if not match:
+                      continue
+                  major = int(match.group(1))
+                  minor = int(match.group(2) or 0)
+                  is_full = 1 if match.group(3) is None else 0
+                  mode = "thinking" if major >= 3 else "standard"
+                  candidates.append(((major, minor, is_full), f"{name}:{mode}"))
+          except Exception as exc:
+              print(f"::warning::Failed to list Gemini models dynamically ({exc}); using aliases.", file=sys.stderr)
+
+          candidates.sort(key=lambda x: x[0], reverse=True)
+          selected = [entry for _, entry in candidates[:4]]
+          if not selected:
+              selected = ["gemini-flash-latest:standard", "gemini-flash-lite-latest:standard"]
+          for entry in selected:
+              print(entry)
+          PY_MODELS
           )
+
+          echo "Discovered Gemini model fallback chain: ${MODELS[*]}"
 
           PARSED_CONTENT=""
           USED_MODEL=""
