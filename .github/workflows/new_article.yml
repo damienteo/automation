@@ -9,156 +9,252 @@ on:
 jobs:
   generate-digest:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch Article and Generate Digest with Retries
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 30
-          command: |
-            python3 - << 'PY_EOF' > /tmp/news.json
-            import urllib.request, json, html, sys
-            import xml.etree.ElementTree as ET
-            from html.parser import HTMLParser
+      - name: Fetch BBC News Article
+        run: |
+          python3 - << 'PY_EOF'
+          import html, json, sys, urllib.request
+          import xml.etree.ElementTree as ET
+          from html.parser import HTMLParser
 
-            class BBCArticleParser(HTMLParser):
-                def __init__(self):
-                    super().__init__()
-                    self.paragraphs = []
-                    self.in_p = False
-                    self.in_article = False
-                    self.curr = []
+          class BBCArticleParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.paragraphs = []
+                  self.in_p = False
+                  self.in_article = False
+                  self.curr = []
 
-                def handle_starttag(self, tag, attrs):
-                    d = dict(attrs)
-                    if tag == 'article' or d.get('role') == 'main':
-                        self.in_article = True
-                    if tag == 'p' and self.in_article:
-                        self.in_p = True
-                        self.curr = []
+              def handle_starttag(self, tag, attrs):
+                  d = dict(attrs)
+                  if tag == "article" or d.get("role") == "main":
+                      self.in_article = True
+                  if tag == "p" and self.in_article:
+                      self.in_p = True
+                      self.curr = []
 
-                def handle_endtag(self, tag):
-                    if tag == 'p' and self.in_p:
-                        self.in_p = False
-                        t = ''.join(self.curr).strip()
-                        if len(t) > 30 and not any(t.startswith(x) for x in ['Watch:', 'Listen to', 'This video', 'Image source', 'Published']):
-                            self.paragraphs.append(html.unescape(t))
-                    if tag == 'article':
-                        self.in_article = False
+              def handle_endtag(self, tag):
+                  if tag == "p" and self.in_p:
+                      self.in_p = False
+                      t = "".join(self.curr).strip()
+                      if len(t) > 30 and not any(
+                          t.startswith(x)
+                          for x in [
+                              "Watch:",
+                              "Listen to",
+                              "This video",
+                              "Image source",
+                              "Published",
+                          ]
+                      ):
+                          self.paragraphs.append(html.unescape(t))
+                  if tag == "article":
+                      self.in_article = False
 
-                def handle_data(self, data):
-                    if self.in_p:
-                        self.curr.append(data)
+              def handle_data(self, data):
+                  if self.in_p:
+                      self.curr.append(data)
 
-            headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) NewsDigestBot/1.0'}
+          headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NewsDigestBot/1.0"}
+          rss_req = urllib.request.Request("https://feeds.bbci.co.uk/news/world/rss.xml", headers=headers)
+          with urllib.request.urlopen(rss_req, timeout=20) as resp:
+              root = ET.fromstring(resp.read())
 
-            rss_req = urllib.request.Request('https://feeds.bbci.co.uk/news/world/rss.xml', headers=headers)
-            with urllib.request.urlopen(rss_req) as resp:
-                root = ET.fromstring(resp.read())
-            item = root.find('.//channel/item')
-            title = item.find('title').text.strip()
-            link = item.find('link').text.strip()
+          selected = None
+          for item in root.findall(".//channel/item")[:10]:
+              title = (item.findtext("title") or "").strip()
+              link = (item.findtext("link") or "").strip()
+              if not link or any(seg in link for seg in ("/videos/", "/live/", "/sounds/", "/av/")):
+                  continue
 
-            art_req = urllib.request.Request(link, headers=headers)
-            with urllib.request.urlopen(art_req) as resp2:
-                html_content = resp2.read().decode('utf-8', errors='ignore')
+              try:
+                  art_req = urllib.request.Request(link, headers=headers)
+                  with urllib.request.urlopen(art_req, timeout=20) as resp2:
+                      html_content = resp2.read().decode("utf-8", errors="ignore")
+              except Exception as exc:
+                  print(f"Skipping {link}: {exc}", file=sys.stderr)
+                  continue
 
-            parser = BBCArticleParser()
-            parser.feed(html_content)
+              parser = BBCArticleParser()
+              parser.feed(html_content)
+              if len(parser.paragraphs) >= 3:
+                  selected = {
+                      "title": html.unescape(title),
+                      "link": link,
+                      "paragraphs_count": len(parser.paragraphs),
+                      "full_text": "\n\n".join(parser.paragraphs),
+                  }
+                  break
 
-            selected_paragraphs = parser.paragraphs
-            full_article = '\n\n'.join(selected_paragraphs)
+          if not selected:
+              print("::error::Could not extract a text article from BBC World RSS.", file=sys.stderr)
+              sys.exit(1)
 
-            with open('/tmp/news.json', 'w') as f:
-                json.dump({
-                    'title': html.unescape(title),
-                    'link': link,
-                    'paragraphs_count': len(parser.paragraphs),
-                    'full_text': full_article
-                }, f)
-            PY_EOF
+          with open("/tmp/news.json", "w", encoding="utf-8") as f:
+              json.dump(selected, f, ensure_ascii=False)
 
-            TITLE=$(jq -r '.title' /tmp/news.json)
-            ARTICLE_LINK=$(jq -r '.link' /tmp/news.json)
-            ARTICLE_TEXT=$(jq -r '.full_text' /tmp/news.json)
+          print(f"Fetched article: {selected['title']} ({selected['paragraphs_count']} paragraphs)")
+          PY_EOF
 
-            TODAY_DATE=$(TZ="Asia/Tokyo" date +'%A, %B %d, %Y')
-
-            PROMPT=$(cat <<EOF
-            Analyze the following complete news article:
-            Title: $TITLE
-            Article Content:
-            $ARTICLE_TEXT
-
-            Break down the text sentence by sentence for the ENTIRE article from start to finish.
-            For EVERY sentence, provide:
-            1. EN: [Original English sentence]
-            2. ZH: [Mandarin Chinese translation]
-            3. PY: [Hanyu Pinyin with tone marks]
-            4. JA: [Natural Japanese translation]
-            5. RM: [Hepburn Romaji pronunciation]
-
-            Rules:
-            - Translate EVERY sentence across the entire article. Do not stop early or summarize.
-            - Output strictly the line-by-line breakdown without introductory remarks or conversational filler.
-            EOF
-            )
-
-            JSON_PAYLOAD=$(jq -n --arg prompt "$PROMPT" '{
-              contents: [{
-                parts: [{ text: $prompt }]
-              }],
-              generationConfig: {
-                maxOutputTokens: 16384,
-                thinkingConfig: {
-                  thinkingLevel: "LOW"
-                }
-              }
-            }')
-
-            RESPONSE=$(curl -s -X POST "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent" \
-              -H "Content-Type: application/json" \
-              -H "x-goog-api-key: ${AI_API_KEY}" \
-              -d "$JSON_PAYLOAD")
-
-            API_ERROR=$(echo "$RESPONSE" | jq -r '.error.message // empty')
-            if [ -n "$API_ERROR" ]; then
-              echo "::error::Gemini API error: $API_ERROR"
-              exit 1
-            fi
-
-            PARSED_CONTENT=$(echo "$RESPONSE" | jq -r '.candidates[0].content.parts[0].text // empty')
-            if [ -z "$PARSED_CONTENT" ]; then
-              echo "::error::Gemini returned empty or blocked content."
-              exit 1
-            fi
-
-            BODY=$(cat <<EOF
-            📰 DAILY NEWS DIGEST ($TODAY_DATE)
-            Original Article: $ARTICLE_LINK
-
-            ========================================
-            $PARSED_CONTENT
-            ========================================
-
-            Have a great day!
-            EOF
-            )
-
-            EOF_DELIM=$(openssl rand -hex 8)
-            echo "TODAY_DATE=$TODAY_DATE" >> $GITHUB_ENV
-            {
-              echo "EMAIL_BODY<<$EOF_DELIM"
-              echo "$BODY"
-              echo "$EOF_DELIM"
-            } >> $GITHUB_ENV
+      - name: Generate Digest via Gemini (with Backoff & Model Fallback)
         env:
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          TITLE=$(jq -r '.title' /tmp/news.json)
+          ARTICLE_LINK=$(jq -r '.link' /tmp/news.json)
+          ARTICLE_TEXT=$(jq -r '.full_text' /tmp/news.json)
+          TODAY_DATE=$(TZ="Asia/Tokyo" date +'%A, %B %d, %Y')
+
+          PROMPT=$(cat <<EOF
+          Analyze the following complete news article:
+          Title: $TITLE
+          Article Content:
+          $ARTICLE_TEXT
+
+          Break down the text sentence by sentence for the ENTIRE article from start to finish.
+          For EVERY sentence, provide:
+          1. EN: [Original English sentence]
+          2. ZH: [Mandarin Chinese translation]
+          3. PY: [Hanyu Pinyin with tone marks]
+          4. JA: [Natural Japanese translation]
+          5. RM: [Hepburn Romaji pronunciation]
+
+          Rules:
+          - Translate EVERY sentence across the entire article. Do not stop early or summarize.
+          - Output strictly the line-by-line breakdown without introductory remarks or conversational filler.
+          EOF
+          )
+
+          # Dynamically discover available stable Gemini Flash text models (newest first)
+          mapfile -t MODELS < <(python3 - << 'PY_MODELS'
+          import json, os, re, sys, urllib.request
+
+          pattern = re.compile(r"^gemini-(\d+)(?:\.(\d+))?-flash(-lite)?$")
+          candidates = []
+          try:
+              req = urllib.request.Request(
+                  "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100",
+                  headers={"x-goog-api-key": os.environ["AI_API_KEY"]},
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.load(resp)
+              for m in data.get("models", []):
+                  name = m.get("name", "").removeprefix("models/")
+                  methods = m.get("supportedGenerationMethods", [])
+                  if "generateContent" not in methods:
+                      continue
+                  match = pattern.match(name)
+                  if not match:
+                      continue
+                  major = int(match.group(1))
+                  minor = int(match.group(2) or 0)
+                  is_full = 1 if match.group(3) is None else 0
+                  mode = "thinking" if major >= 3 else "standard"
+                  candidates.append(((major, minor, is_full), f"{name}:{mode}"))
+          except Exception as exc:
+              print(f"::warning::Failed to list Gemini models dynamically ({exc}); using aliases.", file=sys.stderr)
+
+          candidates.sort(key=lambda x: x[0], reverse=True)
+          selected = [entry for _, entry in candidates[:4]]
+          if not selected:
+              selected = ["gemini-flash-latest:standard", "gemini-flash-lite-latest:standard"]
+          for entry in selected:
+              print(entry)
+          PY_MODELS
+          )
+
+          echo "Discovered Gemini model fallback chain: ${MODELS[*]}"
+
+          PARSED_CONTENT=""
+          USED_MODEL=""
+
+          for entry in "${MODELS[@]}"; do
+            MODEL="${entry%%:*}"
+            MODE="${entry##*:}"
+
+            if [ "$MODE" = "thinking" ]; then
+              JSON_PAYLOAD=$(jq -n --arg prompt "$PROMPT" '{
+                contents: [{ parts: [{ text: $prompt }] }],
+                generationConfig: {
+                  maxOutputTokens: 16384,
+                  thinkingConfig: { thinkingLevel: "LOW" }
+                }
+              }')
+            else
+              JSON_PAYLOAD=$(jq -n --arg prompt "$PROMPT" '{
+                contents: [{ parts: [{ text: $prompt }] }],
+                generationConfig: {
+                  maxOutputTokens: 16384
+                }
+              }')
+            fi
+
+            for attempt in 1 2 3; do
+              echo "Calling Gemini model ${MODEL} (attempt ${attempt}/3)..."
+              RESPONSE=$(curl -sS --connect-timeout 15 --max-time 90 \
+                -X POST "https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent" \
+                -H "Content-Type: application/json" \
+                -H "x-goog-api-key: ${AI_API_KEY}" \
+                -d "$JSON_PAYLOAD" || true)
+
+              API_ERROR=$(echo "$RESPONSE" | jq -r '.error.message // empty' 2>/dev/null || true)
+              if [ -n "$API_ERROR" ]; then
+                echo "::warning::${MODEL} attempt ${attempt} error: ${API_ERROR}"
+              else
+                CANDIDATE=$(echo "$RESPONSE" | jq -r '.candidates[0].content.parts[0].text // empty' 2>/dev/null || true)
+                if [ -n "$CANDIDATE" ]; then
+                  PARSED_CONTENT="$CANDIDATE"
+                  USED_MODEL="$MODEL"
+                  break 2
+                fi
+                echo "::warning::${MODEL} attempt ${attempt} returned empty or blocked content."
+              fi
+
+              if [ "$attempt" -eq 1 ]; then
+                SLEEP_SEC=15
+              elif [ "$attempt" -eq 2 ]; then
+                SLEEP_SEC=30
+              else
+                SLEEP_SEC=10
+              fi
+              echo "Waiting ${SLEEP_SEC}s before next try..."
+              sleep "$SLEEP_SEC"
+            done
+          done
+
+          if [ -z "$PARSED_CONTENT" ]; then
+            echo "::error::All Gemini models and retry attempts failed."
+            exit 1
+          fi
+
+          echo "Successfully generated digest using ${USED_MODEL}."
+
+          BODY=$(cat <<EOF
+          📰 DAILY NEWS DIGEST ($TODAY_DATE)
+          Original Article: $ARTICLE_LINK
+
+          ========================================
+          $PARSED_CONTENT
+          ========================================
+
+          Have a great day!
+          EOF
+          )
+
+          EOF_DELIM=$(openssl rand -hex 8)
+          echo "TODAY_DATE=$TODAY_DATE" >> "$GITHUB_ENV"
+          {
+            echo "EMAIL_BODY<<$EOF_DELIM"
+            echo "$BODY"
+            echo "$EOF_DELIM"
+          } >> "$GITHUB_ENV"
 
       - name: Send Email Digest
         uses: dawidd6/action-send-mail@v3
