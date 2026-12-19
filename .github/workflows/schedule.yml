@@ -38,6 +38,26 @@ jobs:
           retry_wait_seconds: 10
           command: npx tsx automation.ts
 
+      - name: Send Skip Notification Email
+        if: success() && env.SKIPPED == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.USER_EMAIL }}
+          password: ${{ secrets.EMAIL_APP_PW }}
+          subject: "ℹ️ Zoom Nihongo Cafe Registration Skipped"
+          to: ${{ secrets.USER_EMAIL }}
+          from: "Nihongo Cafe Automation"
+          body: |
+            No Zoom Nihongo Cafe registration was performed today.
+
+            Reason:
+            ${{ env.SKIP_REASON }}
+
+            Workflow Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
       - name: Send Failure Notification Email
         if: failure()
         uses: dawidd6/action-send-mail@v3

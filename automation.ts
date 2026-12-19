@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 import nodemailer from "nodemailer";
 import { chromium } from "playwright";
@@ -7,19 +7,28 @@ if (existsSync(".env")) {
   loadEnvFile();
 }
 
-const sendLocalFailureEmail = async (error: unknown): Promise<void> => {
+const writeGithubEnv = (key: string, value: string): void => {
+  const envPath = process.env.GITHUB_ENV;
+  if (!envPath) return;
+
+  const delimiter = `EOF_${Date.now()}`;
+  appendFileSync(
+    envPath,
+    `${key}<<${delimiter}\n${value}\n${delimiter}\n`,
+    "utf8",
+  );
+};
+
+const sendLocalEmail = async (subject: string, text: string): Promise<void> => {
   const userEmail = process.env.USER_EMAIL;
   const appPassword = process.env.EMAIL_APP_PW;
 
   if (!userEmail || !appPassword) {
     console.log(
-      "Skipping local failure email: USER_EMAIL or EMAIL_APP_PW is not set.",
+      "Skipping local email: USER_EMAIL or EMAIL_APP_PW is not set.",
     );
     return;
   }
-
-  const errorMessage =
-    error instanceof Error ? error.stack || error.message : String(error);
 
   const transporter = nodemailer.createTransport({
     host: "smtp.gmail.com",
@@ -34,16 +43,46 @@ const sendLocalFailureEmail = async (error: unknown): Promise<void> => {
   await transporter.sendMail({
     from: `"Nihongo Cafe Automation" <${userEmail}>`,
     to: userEmail,
-    subject: "❌ Zoom Nihongo Cafe Automation Failed",
-    text: [
+    subject,
+    text,
+  });
+
+  console.log(`Notification email sent to ${userEmail}.`);
+};
+
+const sendLocalFailureEmail = async (error: unknown): Promise<void> => {
+  const errorMessage =
+    error instanceof Error ? error.stack || error.message : String(error);
+
+  await sendLocalEmail(
+    "❌ Zoom Nihongo Cafe Automation Failed",
+    [
       "The Zoom Nihongo Cafe registration automation failed.",
       "",
       "Error details:",
       errorMessage,
     ].join("\n"),
-  });
+  );
+};
 
-  console.log(`Failure notification email sent to ${userEmail}.`);
+const recordSkip = async (reason: string): Promise<void> => {
+  console.log(`Skipping registration: ${reason}`);
+  writeGithubEnv("SKIPPED", "true");
+  writeGithubEnv("SKIP_REASON", reason);
+
+  if (!process.env.GITHUB_ACTIONS && process.env.DRY_RUN !== "true") {
+    await sendLocalEmail(
+      "ℹ️ Zoom Nihongo Cafe Registration Skipped",
+      [
+        "No Zoom Nihongo Cafe registration was performed today.",
+        "",
+        "Reason:",
+        reason,
+      ].join("\n"),
+    ).catch((mailErr) => {
+      console.error("Failed to send local skip email:", mailErr);
+    });
+  }
 };
 
 export const isUpcomingWednesdayLastOfMonth = (
@@ -62,8 +101,8 @@ export const isUpcomingWednesdayLastOfMonth = (
 
 const runAutomation = async (): Promise<void> => {
   if (isUpcomingWednesdayLastOfMonth()) {
-    console.log(
-      "Skipping registration: The upcoming Wednesday is the last Wednesday of the month (in-person event day).",
+    await recordSkip(
+      "The upcoming Wednesday is the last Wednesday of the month (in-person event day).",
     );
     process.exit(0);
   }
@@ -85,13 +124,26 @@ const runAutomation = async (): Promise<void> => {
       },
     );
 
+    console.log("Waiting for upcoming events to render...");
+    const eventCards = page.locator('li[data-hook="events-card"]');
+    await eventCards.first().waitFor({ state: "visible", timeout: 15000 });
+
+    const zoomEventCards = eventCards.filter({ hasText: "ZOOM 日本語カフェ" });
+    if ((await zoomEventCards.count()) === 0) {
+      const listedEvents = await eventCards.allInnerTexts();
+      const formattedEvents = listedEvents
+        .map((t) => t.replace(/\s+/g, " ").trim())
+        .join("\n");
+      await recordSkip(
+        `No 'ZOOM 日本語カフェ' event is currently listed (e.g., shifted in-person week or holiday).\n\nCurrently listed event(s):\n${formattedEvents}`,
+      );
+      return;
+    }
+
     console.log("Selecting the first Zoom event...");
 
     // Find the first event card containing 'ZOOM 日本語カフェ' and click its registration button
-    const zoomEventCard = page
-      .locator('li[data-hook="events-card"]')
-      .filter({ hasText: "ZOOM 日本語カフェ" })
-      .first();
+    const zoomEventCard = zoomEventCards.first();
 
     await zoomEventCard.getByRole("link", { name: "参加申込" }).click();
 
