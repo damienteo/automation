@@ -85,13 +85,26 @@ const runAutomation = async (): Promise<void> => {
       },
     );
 
+    console.log("Waiting for upcoming events to render...");
+    const eventCards = page.locator('li[data-hook="events-card"]');
+    await eventCards.first().waitFor({ state: "visible", timeout: 15000 });
+
+    const zoomEventCards = eventCards.filter({ hasText: "ZOOM 日本語カフェ" });
+    if ((await zoomEventCards.count()) === 0) {
+      const listedEvents = await eventCards.allInnerTexts();
+      console.log(
+        "Skipping registration: No 'ZOOM 日本語カフェ' event is currently listed (e.g., shifted in-person week or holiday).",
+      );
+      console.log(
+        `Currently listed event(s): ${listedEvents.map((t) => t.replace(/\s+/g, " ").trim()).join(" | ")}`,
+      );
+      return;
+    }
+
     console.log("Selecting the first Zoom event...");
 
     // Find the first event card containing 'ZOOM 日本語カフェ' and click its registration button
-    const zoomEventCard = page
-      .locator('li[data-hook="events-card"]')
-      .filter({ hasText: "ZOOM 日本語カフェ" })
-      .first();
+    const zoomEventCard = zoomEventCards.first();
 
     await zoomEventCard.getByRole("link", { name: "参加申込" }).click();
 
